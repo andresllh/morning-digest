@@ -1,6 +1,6 @@
 # Morning Digest
 
-Generates a local HTML digest of GitHub PRs (review requests + your open PRs) and Jira issues from two JQL queries. Intended for a daily cron job and a single bookmarkable output file.
+Generates a local HTML digest of GitHub PRs (review requests + your open PRs) and Jira issues from two JQL queries. You can refresh it on a schedule (for example every 30 minutes via cron) or run the script by hand; output is a single bookmarkable HTML file.
 
 ## Setup
 
@@ -47,10 +47,44 @@ See `.morning-digest-config.example` for the full list and comments.
 
 The digest HTML is still written. A **yellow banner** lists every failed source with a short message (stderr from `gh`, HTTP status and Jira error text from `curl`, etc.). Each affected section has a **red box** with the same detail. Summary numbers show **—** for failed sources. Messages are truncated and HTML-escaped. If you use cron, the script also prints a one-line **WARNING** to stderr so logs flag partial failures.
 
-## Cron example
+## Manual refresh
 
-```cron
-30 8 * * * set -a && . "$HOME/.morning-digest-config" && set +a && /bin/bash /path/to/generate-digest.sh >> /path/to/cron.log 2>&1
+You do not need to wait for cron. Regenerate the HTML whenever you want (same config and output paths as cron):
+
+```bash
+/bin/bash "$HOME/local-cron-jobs/morning-digest/generate-digest.sh"
 ```
 
-Use your real paths; ensure `PATH` includes `gh`, `curl`, and `jq` if needed.
+If your clone lives somewhere else, point at that directory:
+
+```bash
+cd /path/to/morning-digest && ./generate-digest.sh
+```
+
+The script prints the output path and a `file://` URL when it finishes. Ensure `gh`, `curl`, and `jq` are on your `PATH` (interactive shells usually already have them).
+
+**Browser refresh** only reloads the saved HTML from disk; it does **not** run `generate-digest.sh` or call GitHub/Jira. After you run the script (or cron runs), refresh the tab to see the updated file.
+
+## Cron schedule
+
+With the example crontab below, the digest runs **only during the day**, in the machine’s **local timezone** (what the `date` command shows):
+
+- **Every day** (including weekends): at **:00** and **:30** past each hour from **8:00 AM** through **5:30 PM**, and once more at **6:00 PM**.
+- **Does not run** before 8:00 AM, after 6:00 PM, or overnight.
+
+So the first run is **8:00**, then **8:30**, **9:00**, … **17:30**, **18:00**; there is **no** 6:30 PM run.
+
+## Cron example
+
+Set `DIGEST_ROOT` (and the `local-cron-jobs/morning-digest` path) to match where you cloned this repo. User crontabs normally define `HOME`.
+
+Two lines: half-hours for hours 8–17, plus a single 18:00 run (matches the schedule above).
+
+```cron
+0,30 8-17 * * * DIGEST_ROOT=$HOME/local-cron-jobs/morning-digest; mkdir -p $HOME/.local/share/morning-digest && PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin /bin/bash $DIGEST_ROOT/generate-digest.sh >> $HOME/.local/share/morning-digest/cron.log 2>&1
+0 18 * * * DIGEST_ROOT=$HOME/local-cron-jobs/morning-digest; mkdir -p $HOME/.local/share/morning-digest && PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin /bin/bash $DIGEST_ROOT/generate-digest.sh >> $HOME/.local/share/morning-digest/cron.log 2>&1
+```
+
+The script loads `~/.morning-digest-config` or `.morning-digest-config` next to `generate-digest.sh` on its own; you do not need to `source` the config in the crontab line unless you prefer to.
+
+Ensure `PATH` includes `gh` (often under `~/.local/bin` after `gh` install), plus `curl` and `jq`.

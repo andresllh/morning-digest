@@ -228,6 +228,13 @@ CB_AUTH=$(digest_count_badge "$AUTHORED_PRS_ERR" "$AUTHORED_COUNT")
 CB_BLK=$(digest_count_badge "$BLOCKERS_ERR" "$BLOCKER_COUNT")
 CB_TICK=$(digest_count_badge "$YOUR_TICKETS_ERR" "$TICKET_COUNT")
 
+DIGEST_DATE="$(date '+%A, %B %d, %Y')"
+LAST_UPDATED="$(date '+%Y-%m-%d %H:%M:%S %Z')"
+LAST_UPDATED_ISO="$(date '+%Y-%m-%dT%H:%M:%S%:z')"
+SCRIPT_PATH="$SCRIPT_DIR/$(basename "${BASH_SOURCE[0]}")"
+REFRESH_CMD_LINE="/bin/bash $(printf %q "$SCRIPT_PATH")"
+REFRESH_CMD_HTML="$(html_escape "$REFRESH_CMD_LINE")"
+
 # Generate HTML
 echo "Generating HTML digest..."
 
@@ -273,6 +280,12 @@ a:hover { text-decoration: underline; }
 .digest-warnings code { background: #fff; padding: 1px 6px; border-radius: 3px; font-size: 0.9em; }
 .fetch-error { background: #fdecea; border-left: 4px solid #c0392b; padding: 12px 14px; margin: 12px 0; border-radius: 4px; color: #5c1f1a; font-size: 0.95em; }
 .fetch-error strong { display: block; margin-bottom: 6px; color: #922b21; }
+.digest-date { color: #7f8c8d; font-size: 1.1em; margin: 0 0 0.2em 0; }
+.last-updated { color: #95a5a6; font-size: 0.95em; margin: 0 0 1em 0; }
+.last-updated time { font-variant-numeric: tabular-nums; }
+.refresh-hint { background: #f0f7fb; border-left: 4px solid #3498db; padding: 12px 14px; margin: 0 0 1.25em 0; border-radius: 4px; font-size: 0.95em; color: #34495e; }
+.refresh-hint p { margin: 0.4em 0 0.6em 0; }
+.refresh-hint code { display: block; margin-top: 6px; padding: 10px 12px; background: #fff; border: 1px solid #d5e6f0; border-radius: 4px; font-size: 0.88em; overflow-x: auto; white-space: pre-wrap; word-break: break-all; }
 </style>
 </head>
 <body>
@@ -280,8 +293,14 @@ a:hover { text-decoration: underline; }
 <h1>🌅 ${DIGEST_PAGE_TITLE}</h1>
 EOF
 
-# Add date
-echo "<p style=\"color: #7f8c8d; font-size: 1.1em;\"><strong>$(date '+%A, %B %d, %Y')</strong></p>" >> "$OUTPUT_FILE"
+# Date heading + when this file was generated (cron refresh time) + how to regenerate
+{
+    printf '<p class="digest-date"><strong>%s</strong></p>\n' "$(html_escape "$DIGEST_DATE")"
+    printf '<p class="last-updated">Last updated: <time datetime="%s">%s</time></p>\n' \
+        "$(html_escape "$LAST_UPDATED_ISO")" "$(html_escape "$LAST_UPDATED")"
+    printf '<div class="refresh-hint"><strong>Refresh this digest</strong><p>Reloading the page does not fetch new GitHub or Jira data. In a terminal, run:</p><code>%s</code></div>\n' \
+        "$REFRESH_CMD_HTML"
+} >> "$OUTPUT_FILE"
 
 if [ -n "$REVIEW_PRS_ERR$AUTHORED_PRS_ERR$BLOCKERS_ERR$YOUR_TICKETS_ERR" ]; then
     cat >> "$OUTPUT_FILE" << 'WARN_TOP'
