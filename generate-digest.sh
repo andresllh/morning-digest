@@ -45,6 +45,40 @@ set +a
 OUTPUT_FILE="$OUTPUT_DIR/$OUTPUT_FILENAME"
 JIRA_BROWSE_PREFIX="${JIRA_URL%/}/browse"
 
+html_escape() {
+    printf '%s' "${1:-}" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g'
+}
+
+# Truncate for safe HTML snippets (avoid huge error blobs in the page).
+clip_msg() {
+    local t="${1:-}"
+    local max="${2:-400}"
+    t="${t//$'\n'/ }"
+    t="${t//$'\r'/ }"
+    if [ "${#t}" -gt "$max" ]; then
+        printf '%s…' "${t:0:max}"
+    else
+        printf '%s' "$t"
+    fi
+}
+
+# First arg: non-empty if this source failed. Second: numeric count for display.
+digest_stat_number() {
+    if [ -n "$1" ]; then
+        printf '%s' '<span class="summary-number summary-failed" title="Failed to load; see errors below">—</span>'
+    else
+        printf '<span class="summary-number">%s</span>' "$2"
+    fi
+}
+
+digest_count_badge() {
+    if [ -n "$1" ]; then
+        printf '%s' '<span class="count count-failed" title="Failed to load; see error below">—</span>'
+    else
+        printf '<span class="count">%s</span>' "$2"
+    fi
+}
+
 missing=()
 [ -z "${GITHUB_USERNAME:-}" ] && missing+=(GITHUB_USERNAME)
 [ -z "${JIRA_EMAIL:-}" ] && missing+=(JIRA_EMAIL)
@@ -59,32 +93,140 @@ fi
 
 mkdir -p "$OUTPUT_DIR"
 
-# Temporary file for data collection
-TEMP_DATA="/tmp/digest-data-$$.json"
+# Jira Cloud returns 410 for legacy GET /rest/api/2/search — use enhanced search (v3).
+# https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issue-search/
+jira_jql_search_http_code() {
+    local jql="$1"
+    local bodyf="$2"
+    local errf="$3"
+    local payload
+    payload=$(jq -n \
+        --arg jql "$jql" \
+        --argjson max "$JIRA_MAX_RESULTS" \
+        '{jql: $jql, maxResults: $max,
+          fields: ["key", "summary", "status", "priority", "created", "updated", "components"]}')
+    curl -sS -o "$bodyf" -w '%{http_code}' -u "$JIRA_EMAIL:$JIRA_API_TOKEN" \
+        -H "Content-Type: application/json" \
+        -H "Accept: application/json" \
+        -X POST \
+        "${JIRA_URL%/}/rest/api/3/search/jql" \
+        -d "$payload" 2>"$errf"
+}
 
 echo "Collecting data for morning digest..."
 
-# Collect GitHub PR review requests
+REVIEW_PRS_ERR=""
+AUTHORED_PRS_ERR=""
+BLOCKERS_ERR=""
+YOUR_TICKETS_ERR=""
+
+# --- GitHub: review requests ---
 echo "Fetching GitHub review requests..."
-REVIEW_PRS=$(gh search prs --review-requested="$GITHUB_USERNAME" --state=open --json title,url,repository,author,updatedAt --limit "$GH_PR_LIMIT" 2>/dev/null || echo "[]")
+errf=$(mktemp)
+set +e
+out=$(gh search prs --review-requested="$GITHUB_USERNAME" --state=open --json title,url,repository,author,updatedAt --limit "$GH_PR_LIMIT" 2>"$errf")
+gh_rc=$?
+set -e
+if [ "$gh_rc" -ne 0 ]; then
+    REVIEW_PRS='[]'
+    REVIEW_PRS_ERR="$(html_escape "$(clip_msg "$(cat "$errf")")")"
+elif ! echo "$out" | jq -e 'type == "array"' >/dev/null 2>&1; then
+    REVIEW_PRS='[]'
+    REVIEW_PRS_ERR="$(html_escape "$(clip_msg "gh returned non-array JSON: $out")")"
+else
+    REVIEW_PRS="$out"
+fi
+rm -f "$errf"
 
-# Collect authored PRs (excluding drafts)
+# --- GitHub: authored PRs ---
 echo "Fetching authored PRs..."
-AUTHORED_PRS=$(gh search prs --author="$GITHUB_USERNAME" --state=open --json title,url,repository,updatedAt,isDraft --limit "$GH_PR_LIMIT" 2>/dev/null || echo "[]")
+errf=$(mktemp)
+set +e
+out=$(gh search prs --author="$GITHUB_USERNAME" --state=open --json title,url,repository,updatedAt,isDraft --limit "$GH_PR_LIMIT" 2>"$errf")
+gh_rc=$?
+set -e
+if [ "$gh_rc" -ne 0 ]; then
+    AUTHORED_PRS='[]'
+    AUTHORED_PRS_ERR="$(html_escape "$(clip_msg "$(cat "$errf")")")"
+elif ! echo "$out" | jq -e 'type == "array"' >/dev/null 2>&1; then
+    AUTHORED_PRS='[]'
+    AUTHORED_PRS_ERR="$(html_escape "$(clip_msg "gh returned non-array JSON: $out")")"
+else
+    AUTHORED_PRS="$out"
+fi
+rm -f "$errf"
 
-# Query Jira for blockers
+# --- Jira: blockers ---
 echo "Fetching Jira blockers..."
-BLOCKERS=$(curl -s -u "$JIRA_EMAIL:$JIRA_API_TOKEN" \
-  -X GET \
-  -H "Content-Type: application/json" \
-  "$JIRA_URL/rest/api/2/search?jql=$(echo "$BLOCKER_JQL" | jq -sRr @uri)&fields=key,summary,status,priority,created,updated,components&maxResults=$JIRA_MAX_RESULTS" 2>/dev/null || echo '{"issues":[]}')
+bodyf=$(mktemp)
+errf=$(mktemp)
+set +e
+code=$(jira_jql_search_http_code "$BLOCKER_JQL" "$bodyf" "$errf")
+curl_rc=$?
+set -e
+body=$(cat "$bodyf" 2>/dev/null || true)
+rm -f "$bodyf"
+if [ "$curl_rc" -ne 0 ] || [ -z "$code" ] || [ "$code" = "000" ]; then
+    BLOCKERS='{"issues":[]}'
+    BLOCKERS_ERR="$(html_escape "$(clip_msg "curl failed (exit $curl_rc, HTTP ${code:-?}). $(cat "$errf" 2>/dev/null) $body")")"
+elif [ "$code" != "200" ]; then
+    BLOCKERS='{"issues":[]}'
+    jem=$(echo "$body" | jq -r '([.errorMessages[]?] + (if (.errors | type) == "object" then [.errors | to_entries[] | "\(.key): \(.value)"] else [] end)) | join("; ")' 2>/dev/null || true)
+    if [ -n "$jem" ] && [ "$jem" != "null" ]; then
+        BLOCKERS_ERR="$(html_escape "$(clip_msg "HTTP $code — $jem")")"
+    else
+        BLOCKERS_ERR="$(html_escape "$(clip_msg "HTTP $code — $(cat "$errf" 2>/dev/null) $body")")"
+    fi
+elif ! echo "$body" | jq -e '.issues | type == "array"' >/dev/null 2>&1; then
+    BLOCKERS='{"issues":[]}'
+    BLOCKERS_ERR="$(html_escape "$(clip_msg "Unexpected Jira JSON (no .issues array): $body")")"
+else
+    BLOCKERS="$body"
+fi
+rm -f "$errf"
 
-# Query Jira for your active tickets
+# --- Jira: your tickets ---
 echo "Fetching your active Jira tickets..."
-YOUR_TICKETS=$(curl -s -u "$JIRA_EMAIL:$JIRA_API_TOKEN" \
-  -X GET \
-  -H "Content-Type: application/json" \
-  "$JIRA_URL/rest/api/2/search?jql=$(echo "$YOUR_TICKETS_JQL" | jq -sRr @uri)&fields=key,summary,status,priority,created,updated,components&maxResults=$JIRA_MAX_RESULTS" 2>/dev/null || echo '{"issues":[]}')
+bodyf=$(mktemp)
+errf=$(mktemp)
+set +e
+code=$(jira_jql_search_http_code "$YOUR_TICKETS_JQL" "$bodyf" "$errf")
+curl_rc=$?
+set -e
+body=$(cat "$bodyf" 2>/dev/null || true)
+rm -f "$bodyf"
+if [ "$curl_rc" -ne 0 ] || [ -z "$code" ] || [ "$code" = "000" ]; then
+    YOUR_TICKETS='{"issues":[]}'
+    YOUR_TICKETS_ERR="$(html_escape "$(clip_msg "curl failed (exit $curl_rc, HTTP ${code:-?}). $(cat "$errf" 2>/dev/null) $body")")"
+elif [ "$code" != "200" ]; then
+    YOUR_TICKETS='{"issues":[]}'
+    jem=$(echo "$body" | jq -r '([.errorMessages[]?] + (if (.errors | type) == "object" then [.errors | to_entries[] | "\(.key): \(.value)"] else [] end)) | join("; ")' 2>/dev/null || true)
+    if [ -n "$jem" ] && [ "$jem" != "null" ]; then
+        YOUR_TICKETS_ERR="$(html_escape "$(clip_msg "HTTP $code — $jem")")"
+    else
+        YOUR_TICKETS_ERR="$(html_escape "$(clip_msg "HTTP $code — $(cat "$errf" 2>/dev/null) $body")")"
+    fi
+elif ! echo "$body" | jq -e '.issues | type == "array"' >/dev/null 2>&1; then
+    YOUR_TICKETS='{"issues":[]}'
+    YOUR_TICKETS_ERR="$(html_escape "$(clip_msg "Unexpected Jira JSON (no .issues array): $body")")"
+else
+    YOUR_TICKETS="$body"
+fi
+rm -f "$errf"
+
+REVIEW_COUNT=$(echo "$REVIEW_PRS" | jq 'length' 2>/dev/null || echo 0)
+AUTHORED_COUNT=$(echo "$AUTHORED_PRS" | jq '[.[] | select(.isDraft == false)] | length' 2>/dev/null || echo 0)
+BLOCKER_COUNT=$(echo "$BLOCKERS" | jq '.issues | length' 2>/dev/null || echo 0)
+TICKET_COUNT=$(echo "$YOUR_TICKETS" | jq '.issues | length' 2>/dev/null || echo 0)
+
+SN_REV=$(digest_stat_number "$REVIEW_PRS_ERR" "$REVIEW_COUNT")
+SN_AUTH=$(digest_stat_number "$AUTHORED_PRS_ERR" "$AUTHORED_COUNT")
+SN_BLK=$(digest_stat_number "$BLOCKERS_ERR" "$BLOCKER_COUNT")
+SN_TICK=$(digest_stat_number "$YOUR_TICKETS_ERR" "$TICKET_COUNT")
+CB_REV=$(digest_count_badge "$REVIEW_PRS_ERR" "$REVIEW_COUNT")
+CB_AUTH=$(digest_count_badge "$AUTHORED_PRS_ERR" "$AUTHORED_COUNT")
+CB_BLK=$(digest_count_badge "$BLOCKERS_ERR" "$BLOCKER_COUNT")
+CB_TICK=$(digest_count_badge "$YOUR_TICKETS_ERR" "$TICKET_COUNT")
 
 # Generate HTML
 echo "Generating HTML digest..."
@@ -123,6 +265,14 @@ a:hover { text-decoration: underline; }
 .summary { background: #e8f4f8; padding: 15px; border-radius: 6px; margin: 20px 0; border-left: 4px solid #3498db; }
 .summary-stat { display: inline-block; margin-right: 20px; }
 .summary-number { font-size: 1.5em; font-weight: bold; color: #3498db; }
+.summary-failed { color: #c0392b !important; }
+.count-failed { background: #c0392b !important; }
+.digest-warnings { background: #fff8e6; border: 1px solid #f0ad4e; padding: 16px 18px; border-radius: 6px; margin: 16px 0; color: #5c4a00; }
+.digest-warnings h2 { margin: 0 0 10px 0; font-size: 1.05em; color: #856404; border: none; padding: 0; background: transparent; }
+.digest-warnings ul { margin: 8px 0 0 1.2em; padding: 0; }
+.digest-warnings code { background: #fff; padding: 1px 6px; border-radius: 3px; font-size: 0.9em; }
+.fetch-error { background: #fdecea; border-left: 4px solid #c0392b; padding: 12px 14px; margin: 12px 0; border-radius: 4px; color: #5c1f1a; font-size: 0.95em; }
+.fetch-error strong { display: block; margin-bottom: 6px; color: #922b21; }
 </style>
 </head>
 <body>
@@ -133,36 +283,46 @@ EOF
 # Add date
 echo "<p style=\"color: #7f8c8d; font-size: 1.1em;\"><strong>$(date '+%A, %B %d, %Y')</strong></p>" >> "$OUTPUT_FILE"
 
-# Count items
-REVIEW_COUNT=$(echo "$REVIEW_PRS" | jq 'length')
-AUTHORED_COUNT=$(echo "$AUTHORED_PRS" | jq '[.[] | select(.isDraft == false)] | length')
-BLOCKER_COUNT=$(echo "$BLOCKERS" | jq '.issues | length')
-TICKET_COUNT=$(echo "$YOUR_TICKETS" | jq '.issues | length')
+if [ -n "$REVIEW_PRS_ERR$AUTHORED_PRS_ERR$BLOCKERS_ERR$YOUR_TICKETS_ERR" ]; then
+    cat >> "$OUTPUT_FILE" << 'WARN_TOP'
+<div class="digest-warnings">
+<h2>⚠ Some data sources failed</h2>
+<p>The rest of the digest still ran. Fix auth, JQL, or network, then re-run the script. Hints: <code>gh auth status</code>, Atlassian API token, <code>JIRA_URL</code>, and cron <code>PATH</code> for <code>gh</code> / <code>curl</code> / <code>jq</code>.</p>
+<ul>
+WARN_TOP
+    [ -n "$REVIEW_PRS_ERR" ] && printf '  <li><strong>GitHub — review requests:</strong> %s</li>\n' "$REVIEW_PRS_ERR" >> "$OUTPUT_FILE"
+    [ -n "$AUTHORED_PRS_ERR" ] && printf '  <li><strong>GitHub — authored PRs:</strong> %s</li>\n' "$AUTHORED_PRS_ERR" >> "$OUTPUT_FILE"
+    [ -n "$BLOCKERS_ERR" ] && printf '  <li><strong>Jira — blockers query:</strong> %s</li>\n' "$BLOCKERS_ERR" >> "$OUTPUT_FILE"
+    [ -n "$YOUR_TICKETS_ERR" ] && printf '  <li><strong>Jira — your tickets query:</strong> %s</li>\n' "$YOUR_TICKETS_ERR" >> "$OUTPUT_FILE"
+    echo '</ul></div>' >> "$OUTPUT_FILE"
+fi
 
 # Summary stats
 cat >> "$OUTPUT_FILE" << EOF
 <div class="summary">
 <div class="summary-stat">
-<span class="summary-number">$REVIEW_COUNT</span> review requests
+${SN_REV} review requests
 </div>
 <div class="summary-stat">
-<span class="summary-number">$AUTHORED_COUNT</span> authored PRs
+${SN_AUTH} authored PRs
 </div>
 <div class="summary-stat">
-<span class="summary-number">$BLOCKER_COUNT</span> blockers
+${SN_BLK} blockers
 </div>
 <div class="summary-stat">
-<span class="summary-number">$TICKET_COUNT</span> active tickets
+${SN_TICK} active tickets
 </div>
 </div>
 
 <h2>🔍 GitHub Pull Requests</h2>
 
-<h3>PRs Where You're Requested as Reviewer <span class="count">$REVIEW_COUNT</span></h3>
+<h3>PRs Where You're Requested as Reviewer ${CB_REV}</h3>
 EOF
 
 # Add review request PRs
-if [ "$REVIEW_COUNT" -eq 0 ]; then
+if [ -n "$REVIEW_PRS_ERR" ]; then
+    printf '<div class="fetch-error"><strong>Could not load review requests</strong><br/>%s</div>\n' "$REVIEW_PRS_ERR" >> "$OUTPUT_FILE"
+elif [ "$REVIEW_COUNT" -eq 0 ]; then
     echo '<div class="empty">✓ No pending review requests</div>' >> "$OUTPUT_FILE"
 else
     echo "$REVIEW_PRS" | jq -r '.[] |
@@ -173,10 +333,12 @@ fi
 # Add authored PRs
 cat >> "$OUTPUT_FILE" << EOF
 
-<h3>PRs You Authored (Open, Non-Draft) <span class="count">$AUTHORED_COUNT</span></h3>
+<h3>PRs You Authored (Open, Non-Draft) ${CB_AUTH}</h3>
 EOF
 
-if [ "$AUTHORED_COUNT" -eq 0 ]; then
+if [ -n "$AUTHORED_PRS_ERR" ]; then
+    printf '<div class="fetch-error"><strong>Could not load authored PRs</strong><br/>%s</div>\n' "$AUTHORED_PRS_ERR" >> "$OUTPUT_FILE"
+elif [ "$AUTHORED_COUNT" -eq 0 ]; then
     echo '<div class="empty">✓ No open PRs authored by you</div>' >> "$OUTPUT_FILE"
 else
     echo "$AUTHORED_PRS" | jq -r '.[] | select(.isDraft == false) |
@@ -187,13 +349,15 @@ fi
 # Add Jira blockers
 cat >> "$OUTPUT_FILE" << EOF
 
-<h2>🚨 ${JIRA_BLOCKERS_HEADING} <span class="count">$BLOCKER_COUNT</span></h2>
+<h2>🚨 ${JIRA_BLOCKERS_HEADING} ${CB_BLK}</h2>
 EOF
 if [ -n "$JIRA_BLOCKERS_DESCRIPTION" ]; then
     echo "<p style=\"color: #7f8c8d; font-size: 0.95em;\"><em>${JIRA_BLOCKERS_DESCRIPTION}</em></p>" >> "$OUTPUT_FILE"
 fi
 
-if [ "$BLOCKER_COUNT" -eq 0 ]; then
+if [ -n "$BLOCKERS_ERR" ]; then
+    printf '<div class="fetch-error"><strong>Could not load blockers (Jira)</strong><br/>%s</div>\n' "$BLOCKERS_ERR" >> "$OUTPUT_FILE"
+elif [ "$BLOCKER_COUNT" -eq 0 ]; then
     echo '<div class="empty">✓ No matching blocker issues</div>' >> "$OUTPUT_FILE"
 else
     echo "$BLOCKERS" | jq -r --arg browse "$JIRA_BROWSE_PREFIX" '.issues[] |
@@ -204,13 +368,15 @@ fi
 # Add your active tickets
 cat >> "$OUTPUT_FILE" << EOF
 
-<h2>📋 ${JIRA_TICKETS_HEADING} <span class="count">$TICKET_COUNT</span></h2>
+<h2>📋 ${JIRA_TICKETS_HEADING} ${CB_TICK}</h2>
 EOF
 if [ -n "$JIRA_TICKETS_DESCRIPTION" ]; then
     echo "<p style=\"color: #7f8c8d; font-size: 0.95em;\"><em>${JIRA_TICKETS_DESCRIPTION}</em></p>" >> "$OUTPUT_FILE"
 fi
 
-if [ "$TICKET_COUNT" -eq 0 ]; then
+if [ -n "$YOUR_TICKETS_ERR" ]; then
+    printf '<div class="fetch-error"><strong>Could not load your tickets (Jira)</strong><br/>%s</div>\n' "$YOUR_TICKETS_ERR" >> "$OUTPUT_FILE"
+elif [ "$TICKET_COUNT" -eq 0 ]; then
     echo '<div class="empty">✓ No active tickets</div>' >> "$OUTPUT_FILE"
 else
     echo "$YOUR_TICKETS" | jq -r --arg browse "$JIRA_BROWSE_PREFIX" '.issues[] |
@@ -232,6 +398,9 @@ EOF
 
 echo "✓ Digest generated: $OUTPUT_FILE"
 echo "✓ Open in browser: file://$OUTPUT_FILE"
+if [ -n "$REVIEW_PRS_ERR$AUTHORED_PRS_ERR$BLOCKERS_ERR$YOUR_TICKETS_ERR" ]; then
+    echo "WARNING: One or more sources failed — see the yellow banner and red boxes in the HTML." >&2
+fi
 
 # Open in browser automatically (optional - comment out if you don't want this)
 # Uncomment ONE of these based on your OS:

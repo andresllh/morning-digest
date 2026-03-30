@@ -6,7 +6,7 @@ Generates a local HTML digest of GitHub PRs (review requests + your open PRs) an
 
 1. Install [GitHub CLI](https://cli.github.com/) (`gh`) and authenticate (`gh auth login`). For cron, use `gh auth login` once or set `GH_TOKEN` in your config.
 
-2. Create an [Atlassian API token](https://id.atlassian.com/manage-profile/security/api-tokens).
+2. Create an [Atlassian API token](https://id.atlassian.com/manage-profile/security/api-tokens). The script calls Jira’s **REST API v3** enhanced search (`POST /rest/api/3/search/jql`); the old `/rest/api/2/search` endpoint returns HTTP 410 on current Jira Cloud.
 
 3. Copy the example config and edit it:
 
@@ -42,6 +42,10 @@ All behavior is driven by the config file. Required variables:
 Optional variables (defaults in the script): `OUTPUT_DIR`, `OUTPUT_FILENAME`, `GH_PR_LIMIT`, `JIRA_MAX_RESULTS`, `DIGEST_PAGE_TITLE`, section headings/descriptions, `GH_TOKEN`.
 
 See `.morning-digest-config.example` for the full list and comments.
+
+## When something fails
+
+The digest HTML is still written. A **yellow banner** lists every failed source with a short message (stderr from `gh`, HTTP status and Jira error text from `curl`, etc.). Each affected section has a **red box** with the same detail. Summary numbers show **—** for failed sources. Messages are truncated and HTML-escaped. If you use cron, the script also prints a one-line **WARNING** to stderr so logs flag partial failures.
 
 ## Cron example
 
