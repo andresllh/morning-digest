@@ -1,0 +1,53 @@
+# Copy to ~/.morning-digest-config or .morning-digest-config next to the script.
+# chmod 600 the file if it holds secrets.
+#
+# Or point the script at any path:
+#   MORNING_DIGEST_CONFIG=/path/to/config ./generate-digest.sh
+#
+# Lines are shell assignments: KEY=value or export KEY=value (both work when sourced).
+
+# --- Required ---
+
+# GitHub login used for gh PR searches (review requests + authored PRs).
+GITHUB_USERNAME="your-github-login"
+
+# Atlassian account email (Jira REST auth and typical JQL assignee/reporter match).
+JIRA_EMAIL="you@example.com"
+
+# Jira Cloud site URL (no trailing slash).
+JIRA_URL="https://your-org.atlassian.net"
+
+# Atlassian API token: https://id.atlassian.com/manage-profile/security/api-tokens
+JIRA_API_TOKEN="your-atlassian-api-token"
+
+# JQL for the “blockers” (or any) section — tune filters to your team.
+BLOCKER_JQL='priority = Blocker and assignee IS empty and component = "Your Component" and updated >= "-3d"'
+
+# JQL for tickets assigned to or reported by you (use the same email as JIRA_EMAIL in JQL).
+YOUR_TICKETS_JQL='(assignee = "you@example.com" OR reporter = "you@example.com") AND resolution = Unresolved AND status NOT IN (Resolved, Closed, Done)'
+
+# --- Optional ---
+
+# Where to write the HTML (default: ~/.local/share/morning-digest).
+# OUTPUT_DIR="$HOME/.local/share/morning-digest"
+
+# Output file name inside OUTPUT_DIR (default: morning-digest.html).
+# OUTPUT_FILENAME="morning-digest.html"
+
+# GitHub CLI PR search limit per query (default: 50).
+# GH_PR_LIMIT=50
+
+# Jira search max results per query (default: 20).
+# JIRA_MAX_RESULTS=20
+
+# Page <title> and main heading (default: Morning Digest).
+# DIGEST_PAGE_TITLE="Morning Digest"
+
+# Jira section headings and blurbs (HTML-escape not applied; use plain text).
+# JIRA_BLOCKERS_HEADING="Jira: Unassigned Blockers"
+# JIRA_BLOCKERS_DESCRIPTION="Your blocker query description for the digest."
+# JIRA_TICKETS_HEADING="Jira: Your Active Tickets"
+# JIRA_TICKETS_DESCRIPTION="Your active-tickets query description for the digest."
+
+# Optional: GitHub token for non-interactive gh (cron). If unset, gh uses its own auth.
+# GH_TOKEN="ghp_..."
