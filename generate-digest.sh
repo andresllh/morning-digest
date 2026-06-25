@@ -39,8 +39,10 @@ set +a
 : "${DIGEST_PAGE_TITLE:=Morning Digest}"
 : "${JIRA_BLOCKERS_HEADING:=Jira: Blockers}"
 : "${JIRA_BLOCKERS_DESCRIPTION:=}"
-: "${JIRA_TICKETS_HEADING:=Jira: Your Active Tickets}"
-: "${JIRA_TICKETS_DESCRIPTION:=}"
+: "${JIRA_ASSIGNED_HEADING:=Jira: Assigned to You}"
+: "${JIRA_ASSIGNED_DESCRIPTION:=}"
+: "${JIRA_REPORTED_HEADING:=Jira: Reported by You}"
+: "${JIRA_REPORTED_DESCRIPTION:=}"
 
 OUTPUT_FILE="$OUTPUT_DIR/$OUTPUT_FILENAME"
 JIRA_BROWSE_PREFIX="${JIRA_URL%/}/browse"
@@ -85,7 +87,8 @@ missing=()
 [ -z "${JIRA_URL:-}" ] && missing+=(JIRA_URL)
 [ -z "${JIRA_API_TOKEN:-}" ] && missing+=(JIRA_API_TOKEN)
 [ -z "${BLOCKER_JQL:-}" ] && missing+=(BLOCKER_JQL)
-[ -z "${YOUR_TICKETS_JQL:-}" ] && missing+=(YOUR_TICKETS_JQL)
+[ -z "${ASSIGNED_TICKETS_JQL:-}" ] && missing+=(ASSIGNED_TICKETS_JQL)
+[ -z "${REPORTED_TICKETS_JQL:-}" ] && missing+=(REPORTED_TICKETS_JQL)
 if [ "${#missing[@]}" -gt 0 ]; then
     echo "ERROR: Set these in $CONFIG_FILE (or export before running): ${missing[*]}"
     exit 1
@@ -104,7 +107,7 @@ jira_jql_search_http_code() {
         --arg jql "$jql" \
         --argjson max "$JIRA_MAX_RESULTS" \
         '{jql: $jql, maxResults: $max,
-          fields: ["key", "summary", "status", "priority", "created", "updated", "components"]}')
+          fields: ["key", "summary", "status", "priority", "issuetype", "created", "updated", "components"]}')
     curl -sS -o "$bodyf" -w '%{http_code}' -u "$JIRA_EMAIL:$JIRA_API_TOKEN" \
         -H "Content-Type: application/json" \
         -H "Accept: application/json" \
@@ -115,10 +118,25 @@ jira_jql_search_http_code() {
 
 echo "Collecting data for morning digest..."
 
+# --- RTK token savings ---
+echo "Running rtk gain..."
+RTK_GAIN_HTML=""
+RTK_GAIN_ERR=""
+set +e
+rtk_out=$(rtk gain 2>&1)
+rtk_rc=$?
+set -e
+if [ "$rtk_rc" -ne 0 ]; then
+    RTK_GAIN_ERR="$(html_escape "rtk gain failed (exit $rtk_rc): $rtk_out")"
+else
+    RTK_GAIN_HTML="$(html_escape "$rtk_out")"
+fi
+
 REVIEW_PRS_ERR=""
 AUTHORED_PRS_ERR=""
 BLOCKERS_ERR=""
-YOUR_TICKETS_ERR=""
+ASSIGNED_TICKETS_ERR=""
+REPORTED_TICKETS_ERR=""
 
 # --- GitHub: review requests ---
 echo "Fetching GitHub review requests..."
@@ -185,48 +203,80 @@ else
 fi
 rm -f "$errf"
 
-# --- Jira: your tickets ---
-echo "Fetching your active Jira tickets..."
+# --- Jira: assigned tickets ---
+echo "Fetching Jira tickets assigned to you..."
 bodyf=$(mktemp)
 errf=$(mktemp)
 set +e
-code=$(jira_jql_search_http_code "$YOUR_TICKETS_JQL" "$bodyf" "$errf")
+code=$(jira_jql_search_http_code "$ASSIGNED_TICKETS_JQL" "$bodyf" "$errf")
 curl_rc=$?
 set -e
 body=$(cat "$bodyf" 2>/dev/null || true)
 rm -f "$bodyf"
 if [ "$curl_rc" -ne 0 ] || [ -z "$code" ] || [ "$code" = "000" ]; then
-    YOUR_TICKETS='{"issues":[]}'
-    YOUR_TICKETS_ERR="$(html_escape "$(clip_msg "curl failed (exit $curl_rc, HTTP ${code:-?}). $(cat "$errf" 2>/dev/null) $body")")"
+    ASSIGNED_TICKETS='{"issues":[]}'
+    ASSIGNED_TICKETS_ERR="$(html_escape "$(clip_msg "curl failed (exit $curl_rc, HTTP ${code:-?}). $(cat "$errf" 2>/dev/null) $body")")"
 elif [ "$code" != "200" ]; then
-    YOUR_TICKETS='{"issues":[]}'
+    ASSIGNED_TICKETS='{"issues":[]}'
     jem=$(echo "$body" | jq -r '([.errorMessages[]?] + (if (.errors | type) == "object" then [.errors | to_entries[] | "\(.key): \(.value)"] else [] end)) | join("; ")' 2>/dev/null || true)
     if [ -n "$jem" ] && [ "$jem" != "null" ]; then
-        YOUR_TICKETS_ERR="$(html_escape "$(clip_msg "HTTP $code — $jem")")"
+        ASSIGNED_TICKETS_ERR="$(html_escape "$(clip_msg "HTTP $code — $jem")")"
     else
-        YOUR_TICKETS_ERR="$(html_escape "$(clip_msg "HTTP $code — $(cat "$errf" 2>/dev/null) $body")")"
+        ASSIGNED_TICKETS_ERR="$(html_escape "$(clip_msg "HTTP $code — $(cat "$errf" 2>/dev/null) $body")")"
     fi
 elif ! echo "$body" | jq -e '.issues | type == "array"' >/dev/null 2>&1; then
-    YOUR_TICKETS='{"issues":[]}'
-    YOUR_TICKETS_ERR="$(html_escape "$(clip_msg "Unexpected Jira JSON (no .issues array): $body")")"
+    ASSIGNED_TICKETS='{"issues":[]}'
+    ASSIGNED_TICKETS_ERR="$(html_escape "$(clip_msg "Unexpected Jira JSON (no .issues array): $body")")"
 else
-    YOUR_TICKETS="$body"
+    ASSIGNED_TICKETS="$body"
+fi
+rm -f "$errf"
+
+# --- Jira: reported tickets (not assigned to you) ---
+echo "Fetching Jira tickets reported by you..."
+bodyf=$(mktemp)
+errf=$(mktemp)
+set +e
+code=$(jira_jql_search_http_code "$REPORTED_TICKETS_JQL" "$bodyf" "$errf")
+curl_rc=$?
+set -e
+body=$(cat "$bodyf" 2>/dev/null || true)
+rm -f "$bodyf"
+if [ "$curl_rc" -ne 0 ] || [ -z "$code" ] || [ "$code" = "000" ]; then
+    REPORTED_TICKETS='{"issues":[]}'
+    REPORTED_TICKETS_ERR="$(html_escape "$(clip_msg "curl failed (exit $curl_rc, HTTP ${code:-?}). $(cat "$errf" 2>/dev/null) $body")")"
+elif [ "$code" != "200" ]; then
+    REPORTED_TICKETS='{"issues":[]}'
+    jem=$(echo "$body" | jq -r '([.errorMessages[]?] + (if (.errors | type) == "object" then [.errors | to_entries[] | "\(.key): \(.value)"] else [] end)) | join("; ")' 2>/dev/null || true)
+    if [ -n "$jem" ] && [ "$jem" != "null" ]; then
+        REPORTED_TICKETS_ERR="$(html_escape "$(clip_msg "HTTP $code — $jem")")"
+    else
+        REPORTED_TICKETS_ERR="$(html_escape "$(clip_msg "HTTP $code — $(cat "$errf" 2>/dev/null) $body")")"
+    fi
+elif ! echo "$body" | jq -e '.issues | type == "array"' >/dev/null 2>&1; then
+    REPORTED_TICKETS='{"issues":[]}'
+    REPORTED_TICKETS_ERR="$(html_escape "$(clip_msg "Unexpected Jira JSON (no .issues array): $body")")"
+else
+    REPORTED_TICKETS="$body"
 fi
 rm -f "$errf"
 
 REVIEW_COUNT=$(echo "$REVIEW_PRS" | jq 'length' 2>/dev/null || echo 0)
 AUTHORED_COUNT=$(echo "$AUTHORED_PRS" | jq '[.[] | select(.isDraft == false)] | length' 2>/dev/null || echo 0)
 BLOCKER_COUNT=$(echo "$BLOCKERS" | jq '.issues | length' 2>/dev/null || echo 0)
-TICKET_COUNT=$(echo "$YOUR_TICKETS" | jq '.issues | length' 2>/dev/null || echo 0)
+ASSIGNED_COUNT=$(echo "$ASSIGNED_TICKETS" | jq '.issues | length' 2>/dev/null || echo 0)
+REPORTED_COUNT=$(echo "$REPORTED_TICKETS" | jq '.issues | length' 2>/dev/null || echo 0)
 
 SN_REV=$(digest_stat_number "$REVIEW_PRS_ERR" "$REVIEW_COUNT")
 SN_AUTH=$(digest_stat_number "$AUTHORED_PRS_ERR" "$AUTHORED_COUNT")
 SN_BLK=$(digest_stat_number "$BLOCKERS_ERR" "$BLOCKER_COUNT")
-SN_TICK=$(digest_stat_number "$YOUR_TICKETS_ERR" "$TICKET_COUNT")
+SN_ASSIGNED=$(digest_stat_number "$ASSIGNED_TICKETS_ERR" "$ASSIGNED_COUNT")
+SN_REPORTED=$(digest_stat_number "$REPORTED_TICKETS_ERR" "$REPORTED_COUNT")
 CB_REV=$(digest_count_badge "$REVIEW_PRS_ERR" "$REVIEW_COUNT")
 CB_AUTH=$(digest_count_badge "$AUTHORED_PRS_ERR" "$AUTHORED_COUNT")
 CB_BLK=$(digest_count_badge "$BLOCKERS_ERR" "$BLOCKER_COUNT")
-CB_TICK=$(digest_count_badge "$YOUR_TICKETS_ERR" "$TICKET_COUNT")
+CB_ASSIGNED=$(digest_count_badge "$ASSIGNED_TICKETS_ERR" "$ASSIGNED_COUNT")
+CB_REPORTED=$(digest_count_badge "$REPORTED_TICKETS_ERR" "$REPORTED_COUNT")
 
 DIGEST_DATE="$(date '+%A, %B %d, %Y')"
 LAST_UPDATED="$(date '+%Y-%m-%d %H:%M:%S %Z')"
@@ -234,6 +284,52 @@ LAST_UPDATED_ISO="$(date '+%Y-%m-%dT%H:%M:%S%:z')"
 SCRIPT_PATH="$SCRIPT_DIR/$(basename "${BASH_SOURCE[0]}")"
 REFRESH_CMD_LINE="/bin/bash $(printf %q "$SCRIPT_PATH")"
 REFRESH_CMD_HTML="$(html_escape "$REFRESH_CMD_LINE")"
+
+# Reusable jq filter for rendering Jira issues grouped by type.
+# Epics & Features are shown in their own sub-section (with h3 headers) only when
+# both groups are non-empty; otherwise issues are rendered flat without headers.
+# Args: --arg browse <url-prefix>  --arg divclass <extra CSS class, or "" for auto>
+JQ_ISSUES_GROUPED='
+def pclass:
+  (.fields.priority.name // "" | ascii_downcase |
+   if   . == "blocker"  then "blocker"
+   elif . == "critical" then "critical"
+   elif . == "major"    then "major"
+   elif . == "minor"    then "minor"
+   elif . == "trivial"  then "trivial"
+   else "p-other" end);
+def itclass:
+  (.fields.issuetype.name // "" |
+   if   test("(?i)bug")          then "it-bug"
+   elif test("(?i)task|sub-task") then "it-task"
+   elif test("(?i)story")        then "it-story"
+   elif test("(?i)epic")         then "it-epic"
+   elif test("(?i)feature")      then "it-feature"
+   elif test("(?i)strat")        then "it-strat"
+   elif test("(?i)rfe")          then "it-rfe"
+   else "it-other" end);
+def card:
+  "<div class=\"issue " +
+  (if $divclass != "" then $divclass
+   elif .fields.status.name == "In Progress" then "in-progress"
+   else "" end) +
+  "\">\n<div>" +
+  "<span class=\"label " + pclass + "\">" + (.fields.priority.name // "?") + "</span> " +
+  "<span class=\"label status-lbl\">" + (.fields.status.name | ascii_upcase) + "</span> " +
+  "<span class=\"label " + itclass + "\">" + (.fields.issuetype.name // "?") + "</span>" +
+  "</div>\n<div class=\"pr-title\"><a href=\"" + $browse + "/" + .key + "\">" + .key + "</a> - " + .fields.summary + "</div>" +
+  "\n<div class=\"meta\">Created: " + (.fields.created | split("T")[0]) + " • Updated: " + (.fields.updated | split("T")[0]) + "</div>\n</div>";
+[.issues[] | select(.fields.issuetype.name | test("(?i)epic|feature"))] as $ef |
+[.issues[] | select(.fields.issuetype.name | test("(?i)epic|feature") | not)] as $other |
+if (($ef | length) > 0) and (($other | length) > 0) then
+  "<h3>Epics &amp; Features <span class=\"count\">\($ef | length)</span></h3>",
+  ($ef[] | card),
+  "<h3>Tasks &amp; Other <span class=\"count\">\($other | length)</span></h3>",
+  ($other[] | card)
+else
+  .issues[] | card
+end
+'
 
 # Generate HTML
 echo "Generating HTML digest..."
@@ -261,14 +357,29 @@ h3 { color: #7f8c8d; margin-top: 25px; font-size: 1.1em; border-bottom: 1px soli
 .pr-title { font-weight: 600; color: #2c3e50; margin-bottom: 5px; }
 .meta { font-size: 0.9em; color: #7f8c8d; margin-top: 5px; }
 .label { display: inline-block; padding: 3px 10px; border-radius: 3px; font-size: 0.85em; margin-right: 8px; font-weight: 600; }
-.label.blocker { background: #e74c3c; color: white; }
+/* Priority */
+.label.blocker  { background: #c0392b; color: white; }
 .label.critical { background: #e67e22; color: white; }
-.label.major { background: #f39c12; color: white; }
+.label.major    { background: #f39c12; color: white; }
+.label.minor    { background: #3498db; color: white; }
+.label.trivial  { background: #bdc3c7; color: #555; }
+.label.p-other  { background: #95a5a6; color: white; }
+/* Status */
 .label.in-progress { background: #f39c12; color: white; }
-.label.new { background: #3498db; color: white; }
-.label.backlog { background: #95a5a6; color: white; }
+.label.status-lbl  { background: #7f8c8d; color: white; }
+/* Issue type */
+.label.it-bug     { background: #c0392b; color: white; }
+.label.it-task    { background: #2980b9; color: white; }
+.label.it-story   { background: #27ae60; color: white; }
+.label.it-epic    { background: #8e44ad; color: white; }
+.label.it-feature { background: #16a085; color: white; }
+.label.it-strat   { background: #2c3e50; color: white; }
+.label.it-rfe     { background: #d35400; color: white; }
+.label.it-other   { background: #7f8c8d; color: white; }
 a { color: #3498db; text-decoration: none; font-weight: 500; }
 a:hover { text-decoration: underline; }
+.rtk-section { background: #f0fdf4; border-left: 4px solid #27ae60; padding: 15px 18px; margin: 12px 0 20px 0; border-radius: 4px; }
+.rtk-section pre { margin: 0; font-size: 0.82em; font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace; white-space: pre; overflow-x: auto; color: #2c3e50; line-height: 1.5; }
 .summary { background: #e8f4f8; padding: 15px; border-radius: 6px; margin: 20px 0; border-left: 4px solid #3498db; }
 .summary-stat { display: inline-block; margin-right: 20px; }
 .summary-number { font-size: 1.5em; font-weight: bold; color: #3498db; }
@@ -302,7 +413,7 @@ EOF
         "$REFRESH_CMD_HTML"
 } >> "$OUTPUT_FILE"
 
-if [ -n "$REVIEW_PRS_ERR$AUTHORED_PRS_ERR$BLOCKERS_ERR$YOUR_TICKETS_ERR" ]; then
+if [ -n "$REVIEW_PRS_ERR$AUTHORED_PRS_ERR$BLOCKERS_ERR$ASSIGNED_TICKETS_ERR$REPORTED_TICKETS_ERR" ]; then
     cat >> "$OUTPUT_FILE" << 'WARN_TOP'
 <div class="digest-warnings">
 <h2>⚠ Some data sources failed</h2>
@@ -312,7 +423,8 @@ WARN_TOP
     [ -n "$REVIEW_PRS_ERR" ] && printf '  <li><strong>GitHub — review requests:</strong> %s</li>\n' "$REVIEW_PRS_ERR" >> "$OUTPUT_FILE"
     [ -n "$AUTHORED_PRS_ERR" ] && printf '  <li><strong>GitHub — authored PRs:</strong> %s</li>\n' "$AUTHORED_PRS_ERR" >> "$OUTPUT_FILE"
     [ -n "$BLOCKERS_ERR" ] && printf '  <li><strong>Jira — blockers query:</strong> %s</li>\n' "$BLOCKERS_ERR" >> "$OUTPUT_FILE"
-    [ -n "$YOUR_TICKETS_ERR" ] && printf '  <li><strong>Jira — your tickets query:</strong> %s</li>\n' "$YOUR_TICKETS_ERR" >> "$OUTPUT_FILE"
+    [ -n "$ASSIGNED_TICKETS_ERR" ] && printf '  <li><strong>Jira — assigned tickets query:</strong> %s</li>\n' "$ASSIGNED_TICKETS_ERR" >> "$OUTPUT_FILE"
+    [ -n "$REPORTED_TICKETS_ERR" ] && printf '  <li><strong>Jira — reported tickets query:</strong> %s</li>\n' "$REPORTED_TICKETS_ERR" >> "$OUTPUT_FILE"
     echo '</ul></div>' >> "$OUTPUT_FILE"
 fi
 
@@ -329,9 +441,22 @@ ${SN_AUTH} authored PRs
 ${SN_BLK} blockers
 </div>
 <div class="summary-stat">
-${SN_TICK} active tickets
+${SN_ASSIGNED} assigned tickets
+</div>
+<div class="summary-stat">
+${SN_REPORTED} reported tickets
 </div>
 </div>
+EOF
+
+# RTK Token Savings section
+if [ -n "$RTK_GAIN_ERR" ]; then
+    printf '<h2>&#9889; RTK Token Savings</h2>\n<div class="fetch-error"><strong>Could not load RTK stats</strong><br/>%s</div>\n\n' "$RTK_GAIN_ERR" >> "$OUTPUT_FILE"
+elif [ -n "$RTK_GAIN_HTML" ]; then
+    printf '<h2>&#9889; RTK Token Savings</h2>\n<div class="rtk-section"><pre>%s</pre></div>\n\n' "$RTK_GAIN_HTML" >> "$OUTPUT_FILE"
+fi
+
+cat >> "$OUTPUT_FILE" << EOF
 
 <h2>🔍 GitHub Pull Requests</h2>
 
@@ -379,28 +504,41 @@ if [ -n "$BLOCKERS_ERR" ]; then
 elif [ "$BLOCKER_COUNT" -eq 0 ]; then
     echo '<div class="empty">✓ No matching blocker issues</div>' >> "$OUTPUT_FILE"
 else
-    echo "$BLOCKERS" | jq -r --arg browse "$JIRA_BROWSE_PREFIX" '.issues[] |
-        "<div class=\"issue blocker\">\n<div><span class=\"label blocker\">" + (.fields.priority.name // "UNDEFINED") + "</span> <span class=\"label new\">" + (.fields.status.name | ascii_upcase) + "</span></div>\n<div class=\"pr-title\"><a href=\"" + $browse + "/" + .key + "\">" + .key + "</a> - " + .fields.summary + "</div>\n<div class=\"meta\">Created: " + (.fields.created | split("T")[0]) + " • Updated: " + (.fields.updated | split("T")[0]) + "</div>\n</div>"
-    ' >> "$OUTPUT_FILE"
+    echo "$BLOCKERS" | jq -r --arg browse "$JIRA_BROWSE_PREFIX" --arg divclass "blocker" "$JQ_ISSUES_GROUPED" >> "$OUTPUT_FILE"
 fi
 
-# Add your active tickets
+# Add assigned tickets
 cat >> "$OUTPUT_FILE" << EOF
 
-<h2>📋 ${JIRA_TICKETS_HEADING} ${CB_TICK}</h2>
+<h2>📋 ${JIRA_ASSIGNED_HEADING} ${CB_ASSIGNED}</h2>
 EOF
-if [ -n "$JIRA_TICKETS_DESCRIPTION" ]; then
-    echo "<p style=\"color: #7f8c8d; font-size: 0.95em;\"><em>${JIRA_TICKETS_DESCRIPTION}</em></p>" >> "$OUTPUT_FILE"
+if [ -n "$JIRA_ASSIGNED_DESCRIPTION" ]; then
+    echo "<p style=\"color: #7f8c8d; font-size: 0.95em;\"><em>${JIRA_ASSIGNED_DESCRIPTION}</em></p>" >> "$OUTPUT_FILE"
 fi
 
-if [ -n "$YOUR_TICKETS_ERR" ]; then
-    printf '<div class="fetch-error"><strong>Could not load your tickets (Jira)</strong><br/>%s</div>\n' "$YOUR_TICKETS_ERR" >> "$OUTPUT_FILE"
-elif [ "$TICKET_COUNT" -eq 0 ]; then
-    echo '<div class="empty">✓ No active tickets</div>' >> "$OUTPUT_FILE"
+if [ -n "$ASSIGNED_TICKETS_ERR" ]; then
+    printf '<div class="fetch-error"><strong>Could not load assigned tickets (Jira)</strong><br/>%s</div>\n' "$ASSIGNED_TICKETS_ERR" >> "$OUTPUT_FILE"
+elif [ "$ASSIGNED_COUNT" -eq 0 ]; then
+    echo '<div class="empty">✓ No tickets assigned to you</div>' >> "$OUTPUT_FILE"
 else
-    echo "$YOUR_TICKETS" | jq -r --arg browse "$JIRA_BROWSE_PREFIX" '.issues[] |
-        "<div class=\"issue " + (if .fields.status.name == "In Progress" then "in-progress" else "" end) + "\">\n<div><span class=\"label " + (.fields.priority.name | ascii_downcase) + "\">" + (.fields.priority.name // "UNDEFINED") + "</span> <span class=\"label " + (.fields.status.name | ascii_downcase) + "\">" + (.fields.status.name | ascii_upcase) + "</span></div>\n<div class=\"pr-title\"><a href=\"" + $browse + "/" + .key + "\">" + .key + "</a> - " + .fields.summary + "</div>\n<div class=\"meta\">Created: " + (.fields.created | split("T")[0]) + " • Updated: " + (.fields.updated | split("T")[0]) + "</div>\n</div>"
-    ' >> "$OUTPUT_FILE"
+    echo "$ASSIGNED_TICKETS" | jq -r --arg browse "$JIRA_BROWSE_PREFIX" --arg divclass "" "$JQ_ISSUES_GROUPED" >> "$OUTPUT_FILE"
+fi
+
+# Add reported tickets
+cat >> "$OUTPUT_FILE" << EOF
+
+<h2>📝 ${JIRA_REPORTED_HEADING} ${CB_REPORTED}</h2>
+EOF
+if [ -n "$JIRA_REPORTED_DESCRIPTION" ]; then
+    echo "<p style=\"color: #7f8c8d; font-size: 0.95em;\"><em>${JIRA_REPORTED_DESCRIPTION}</em></p>" >> "$OUTPUT_FILE"
+fi
+
+if [ -n "$REPORTED_TICKETS_ERR" ]; then
+    printf '<div class="fetch-error"><strong>Could not load reported tickets (Jira)</strong><br/>%s</div>\n' "$REPORTED_TICKETS_ERR" >> "$OUTPUT_FILE"
+elif [ "$REPORTED_COUNT" -eq 0 ]; then
+    echo '<div class="empty">✓ No tickets reported by you (that are unassigned to you)</div>' >> "$OUTPUT_FILE"
+else
+    echo "$REPORTED_TICKETS" | jq -r --arg browse "$JIRA_BROWSE_PREFIX" --arg divclass "" "$JQ_ISSUES_GROUPED" >> "$OUTPUT_FILE"
 fi
 
 # Footer
@@ -417,7 +555,7 @@ EOF
 
 echo "✓ Digest generated: $OUTPUT_FILE"
 echo "✓ Open in browser: file://$OUTPUT_FILE"
-if [ -n "$REVIEW_PRS_ERR$AUTHORED_PRS_ERR$BLOCKERS_ERR$YOUR_TICKETS_ERR" ]; then
+if [ -n "$REVIEW_PRS_ERR$AUTHORED_PRS_ERR$BLOCKERS_ERR$ASSIGNED_TICKETS_ERR$REPORTED_TICKETS_ERR" ]; then
     echo "WARNING: One or more sources failed — see the yellow banner and red boxes in the HTML." >&2
 fi
 
