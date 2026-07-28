@@ -562,12 +562,8 @@ elif [ -n "$RTK_GAIN_HTML" ]; then
 </div>
 RTKEOF
     fi
-    if [ -n "$RTK_MONTHLY_HTML" ]; then
-        printf '<p class="rtk-period" style="margin-top:8px">This period — by month</p>\n<div class="rtk-cost">\n%s\n</div>\n' \
-            "$RTK_MONTHLY_HTML" >> "$OUTPUT_FILE"
-    fi
     if [ -n "$RTK_SNAPSHOT_HTML" ]; then
-        printf '<p class="rtk-period" style="margin-top:8px">Historical snapshots</p>\n<div class="rtk-cost">\n%s\n</div>\n' \
+        printf '<p class="rtk-period" style="margin-top:8px">By month</p>\n<div class="rtk-cost">\n%s\n</div>\n' \
             "$RTK_SNAPSHOT_HTML" >> "$OUTPUT_FILE"
     fi
     printf '<div class="rtk-section"><pre>%s</pre></div>\n\n' "$RTK_GAIN_HTML" >> "$OUTPUT_FILE"
