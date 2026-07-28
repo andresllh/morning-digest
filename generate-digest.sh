@@ -167,27 +167,43 @@ if [ "$rtk_rc" -eq 0 ]; then
             (.savings_pct * 10 | round / 10) as $sp |
             "<div class=\"rtk-cost-item\"><div class=\"rtk-cost-label\">" + $mn + " " + $p[0] + "</div><div class=\"rtk-cost-tokens\">≈$" + ($tc | tostring) + " spent</div><div class=\"rtk-cost-dollars\">≈$" + ($sc | tostring) + " saved (" + ($sp | tostring) + "%)</div></div>"
         ' 2>/dev/null || echo "")
+        # Upsert current month into snapshots file on every digest run
+        _SNAP_FILE="${OUTPUT_DIR}/monthly-snapshots.json"
+        _cur_month=$(date '+%Y-%m')
+        _cur_data=$(echo "$rtk_json" | jq -c --arg m "$_cur_month" '.monthly[] | select(.month == $m)' 2>/dev/null || echo "")
+        if [ -n "$_cur_data" ] && [ "$_cur_data" != "null" ]; then
+            _snap=$(echo "$_cur_data" | jq -c --arg ts "$(date -Iseconds)" '. + {captured_at: $ts}')
+            if [ -f "$_SNAP_FILE" ]; then
+                _upd=$(jq --argjson s "$_snap" \
+                    '[.[] | select(.month != $s.month)] + [$s] | sort_by(.month)' \
+                    "$_SNAP_FILE" 2>/dev/null)
+            else
+                _upd="[$_snap]"
+            fi
+            [ -n "$_upd" ] && printf '%s\n' "$_upd" > "$_SNAP_FILE"
+        fi
     fi
 fi
 
-# Read historical monthly snapshots (captured by capture-monthly-snapshot.sh)
+# Read monthly snapshots (current month updated every digest run; past months are final)
 RTK_SNAPSHOT_HTML=""
 SNAPSHOT_FILE="${OUTPUT_DIR}/monthly-snapshots.json"
+CURRENT_MONTH=$(date '+%Y-%m')
 if [ -f "$SNAPSHOT_FILE" ]; then
-    CURRENT_MONTH=$(date '+%Y-%m')
     RTK_SNAPSHOT_HTML=$(jq -r --arg cur "$CURRENT_MONTH" '
         def month_name: if . == 1 then "Jan" elif . == 2 then "Feb" elif . == 3 then "Mar"
             elif . == 4 then "Apr" elif . == 5 then "May" elif . == 6 then "Jun"
             elif . == 7 then "Jul" elif . == 8 then "Aug" elif . == 9 then "Sep"
             elif . == 10 then "Oct" elif . == 11 then "Nov" else "Dec" end;
-        [.[] | select(.month != $cur)] | reverse[] |
+        reverse[] |
         (.month | split("-")) as $p |
         ($p[1] | tonumber | month_name) as $mn |
         ((.input_tokens * 3 + .output_tokens * 15) / 1000000 * 100 | round / 100) as $tc |
         (.saved_tokens * 3 / 1000000 * 100 | round / 100) as $sc |
         (.savings_pct * 10 | round / 10) as $sp |
         (.captured_at | split("T")[0]) as $cap |
-        "<div class=\"rtk-cost-item\"><div class=\"rtk-cost-label\">" + $mn + " " + $p[0] + " <span style=\"font-weight:400;opacity:0.7\">(final)</span></div><div class=\"rtk-cost-tokens\">≈$" + ($tc | tostring) + " spent</div><div class=\"rtk-cost-dollars\">≈$" + ($sc | tostring) + " saved (" + ($sp | tostring) + "%) · captured " + $cap + "</div></div>"
+        (if .month == $cur then "(live)" else "(final)" end) as $lbl |
+        "<div class=\"rtk-cost-item\"><div class=\"rtk-cost-label\">" + $mn + " " + $p[0] + " <span style=\"font-weight:400;opacity:0.7\">" + $lbl + "</span></div><div class=\"rtk-cost-tokens\">≈$" + ($tc | tostring) + " spent</div><div class=\"rtk-cost-dollars\">≈$" + ($sc | tostring) + " saved (" + ($sp | tostring) + "%) · " + (if $lbl == "(live)" then "as of " else "captured " end) + $cap + "</div></div>"
     ' "$SNAPSHOT_FILE" 2>/dev/null || echo "")
 fi
 
