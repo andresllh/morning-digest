@@ -78,13 +78,26 @@ So the first run is **8:00**, then **8:30**, **9:00**, … **17:30**, **18:00**;
 
 Set `DIGEST_ROOT` (and the `local-cron-jobs/morning-digest` path) to match where you cloned this repo. User crontabs normally define `HOME`.
 
-Two lines: half-hours for hours 8–17, plus a single 18:00 run (matches the schedule above).
+Three lines: half-hours for hours 8–17, a single 18:00 run, and an end-of-month token snapshot.
 
 ```cron
 0,30 8-17 * * * DIGEST_ROOT=$HOME/local-cron-jobs/morning-digest; mkdir -p $HOME/.local/share/morning-digest && PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin /bin/bash $DIGEST_ROOT/generate-digest.sh >> $HOME/.local/share/morning-digest/cron.log 2>&1
 0 18 * * * DIGEST_ROOT=$HOME/local-cron-jobs/morning-digest; mkdir -p $HOME/.local/share/morning-digest && PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin /bin/bash $DIGEST_ROOT/generate-digest.sh >> $HOME/.local/share/morning-digest/cron.log 2>&1
+55 23 28-31 * * PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin /bin/bash $HOME/local-cron-jobs/morning-digest/capture-monthly-snapshot.sh >> $HOME/.local/share/morning-digest/cron.log 2>&1
 ```
 
 The script loads `~/.morning-digest-config` or `.morning-digest-config` next to `generate-digest.sh` on its own; you do not need to `source` the config in the crontab line unless you prefer to.
 
 Ensure `PATH` includes `gh` (often under `~/.local/bin` after `gh` install), plus `curl` and `jq`.
+
+## Monthly token snapshots
+
+`capture-monthly-snapshot.sh` runs at **23:55 on days 28–31** and exits immediately unless today is actually the last day of the month. On the real last day it calls `rtk gain --format json --monthly`, extracts the current month's stats, and appends them to:
+
+```
+~/.local/share/morning-digest/monthly-snapshots.json
+```
+
+Each entry records `input_tokens`, `output_tokens`, `saved_tokens`, `savings_pct`, and `captured_at` (ISO timestamp). The digest reads this file and shows a **Historical snapshots** section in the RTK panel — one card per completed month, showing the final spend and savings for that month. This preserves the record even if you later reset RTK stats with `rtk gain --reset`.
+
+To backfill a previous month manually, run the script on the last day of that month (or just edit the JSON file directly — it's a plain array sorted by `month`).

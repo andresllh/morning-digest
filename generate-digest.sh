@@ -132,6 +132,65 @@ else
     RTK_GAIN_HTML="$(html_escape "$rtk_out")"
 fi
 
+# Structured RTK data for period and cost calculation
+RTK_PERIOD=""
+RTK_INPUT_M="" RTK_OUTPUT_M="" RTK_SAVED_M="" RTK_SAVED_PCT=""
+RTK_INPUT_COST="" RTK_OUTPUT_COST="" RTK_SAVED_COST=""
+if [ "$rtk_rc" -eq 0 ]; then
+    set +e
+    rtk_json=$(rtk gain --format json --all 2>/dev/null)
+    rtk_json_rc=$?
+    set -e
+    if [ "$rtk_json_rc" -eq 0 ] && echo "$rtk_json" | jq -e '.summary' >/dev/null 2>&1; then
+        _rtk_start=$(echo "$rtk_json" | jq -r 'if (.daily | length) > 0 then .daily[0].date else "" end')
+        _rtk_end=$(echo "$rtk_json" | jq -r 'if (.daily | length) > 0 then .daily[-1].date else "" end')
+        if [ -n "$_rtk_start" ]; then
+            RTK_PERIOD="$(date -d "$_rtk_start" '+%b %d, %Y') – $(date -d "$_rtk_end" '+%b %d, %Y')"
+        fi
+        RTK_INPUT_M=$(echo "$rtk_json" | jq -r '.summary.total_input / 1000000 * 10 | round / 10')
+        RTK_OUTPUT_M=$(echo "$rtk_json" | jq -r '.summary.total_output / 1000000 * 10 | round / 10')
+        RTK_SAVED_M=$(echo "$rtk_json" | jq -r '.summary.total_saved / 1000000 * 10 | round / 10')
+        RTK_SAVED_PCT=$(echo "$rtk_json" | jq -r '.summary.avg_savings_pct * 10 | round / 10')
+        RTK_INPUT_COST=$(echo "$rtk_json" | jq -r '.summary.total_input * 3 / 1000000 * 100 | round / 100')
+        RTK_OUTPUT_COST=$(echo "$rtk_json" | jq -r '.summary.total_output * 15 / 1000000 * 100 | round / 100')
+        RTK_SAVED_COST=$(echo "$rtk_json" | jq -r '.summary.total_saved * 3 / 1000000 * 100 | round / 100')
+        RTK_MONTHLY_HTML=$(echo "$rtk_json" | jq -r '
+            def month_name: if . == 1 then "Jan" elif . == 2 then "Feb" elif . == 3 then "Mar"
+                elif . == 4 then "Apr" elif . == 5 then "May" elif . == 6 then "Jun"
+                elif . == 7 then "Jul" elif . == 8 then "Aug" elif . == 9 then "Sep"
+                elif . == 10 then "Oct" elif . == 11 then "Nov" else "Dec" end;
+            .monthly[] |
+            (.month | split("-")) as $p |
+            ($p[1] | tonumber | month_name) as $mn |
+            ((.input_tokens * 3 + .output_tokens * 15) / 1000000 * 100 | round / 100) as $tc |
+            (.saved_tokens * 3 / 1000000 * 100 | round / 100) as $sc |
+            (.savings_pct * 10 | round / 10) as $sp |
+            "<div class=\"rtk-cost-item\"><div class=\"rtk-cost-label\">" + $mn + " " + $p[0] + "</div><div class=\"rtk-cost-tokens\">≈$" + ($tc | tostring) + " spent</div><div class=\"rtk-cost-dollars\">≈$" + ($sc | tostring) + " saved (" + ($sp | tostring) + "%)</div></div>"
+        ' 2>/dev/null || echo "")
+    fi
+fi
+
+# Read historical monthly snapshots (captured by capture-monthly-snapshot.sh)
+RTK_SNAPSHOT_HTML=""
+SNAPSHOT_FILE="${OUTPUT_DIR}/monthly-snapshots.json"
+if [ -f "$SNAPSHOT_FILE" ]; then
+    CURRENT_MONTH=$(date '+%Y-%m')
+    RTK_SNAPSHOT_HTML=$(jq -r --arg cur "$CURRENT_MONTH" '
+        def month_name: if . == 1 then "Jan" elif . == 2 then "Feb" elif . == 3 then "Mar"
+            elif . == 4 then "Apr" elif . == 5 then "May" elif . == 6 then "Jun"
+            elif . == 7 then "Jul" elif . == 8 then "Aug" elif . == 9 then "Sep"
+            elif . == 10 then "Oct" elif . == 11 then "Nov" else "Dec" end;
+        [.[] | select(.month != $cur)] | reverse[] |
+        (.month | split("-")) as $p |
+        ($p[1] | tonumber | month_name) as $mn |
+        ((.input_tokens * 3 + .output_tokens * 15) / 1000000 * 100 | round / 100) as $tc |
+        (.saved_tokens * 3 / 1000000 * 100 | round / 100) as $sc |
+        (.savings_pct * 10 | round / 10) as $sp |
+        (.captured_at | split("T")[0]) as $cap |
+        "<div class=\"rtk-cost-item\"><div class=\"rtk-cost-label\">" + $mn + " " + $p[0] + " <span style=\"font-weight:400;opacity:0.7\">(final)</span></div><div class=\"rtk-cost-tokens\">≈$" + ($tc | tostring) + " spent</div><div class=\"rtk-cost-dollars\">≈$" + ($sc | tostring) + " saved (" + ($sp | tostring) + "%) · captured " + $cap + "</div></div>"
+    ' "$SNAPSHOT_FILE" 2>/dev/null || echo "")
+fi
+
 REVIEW_PRS_ERR=""
 AUTHORED_PRS_ERR=""
 BLOCKERS_ERR=""
@@ -380,6 +439,14 @@ a { color: #3498db; text-decoration: none; font-weight: 500; }
 a:hover { text-decoration: underline; }
 .rtk-section { background: #f0fdf4; border-left: 4px solid #27ae60; padding: 15px 18px; margin: 12px 0 20px 0; border-radius: 4px; }
 .rtk-section pre { margin: 0; font-size: 0.82em; font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace; white-space: pre; overflow-x: auto; color: #2c3e50; line-height: 1.5; }
+.rtk-period { font-size: 0.9em; color: #34495e; margin: 0 0 10px 0; }
+.rtk-cost { display: flex; flex-wrap: wrap; gap: 10px; margin: 0 0 12px 0; }
+.rtk-cost-item { flex: 1; min-width: 130px; background: #fff; border: 1px solid #d1fae5; border-radius: 6px; padding: 10px 14px; }
+.rtk-cost-item.saved { background: #f0fdf4; border-color: #86efac; }
+.rtk-cost-label { font-size: 0.78em; color: #6b7280; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 4px; }
+.rtk-cost-tokens { font-size: 1.05em; font-weight: 600; color: #1f2937; }
+.rtk-cost-dollars { font-size: 0.88em; color: #6b7280; margin-top: 2px; }
+.rtk-cost-item.saved .rtk-cost-dollars { color: #16a34a; font-weight: 600; }
 .summary { background: #e8f4f8; padding: 15px; border-radius: 6px; margin: 20px 0; border-left: 4px solid #3498db; }
 .summary-stat { display: inline-block; margin-right: 20px; }
 .summary-number { font-size: 1.5em; font-weight: bold; color: #3498db; }
@@ -453,7 +520,41 @@ EOF
 if [ -n "$RTK_GAIN_ERR" ]; then
     printf '<h2>&#9889; RTK Token Savings</h2>\n<div class="fetch-error"><strong>Could not load RTK stats</strong><br/>%s</div>\n\n' "$RTK_GAIN_ERR" >> "$OUTPUT_FILE"
 elif [ -n "$RTK_GAIN_HTML" ]; then
-    printf '<h2>&#9889; RTK Token Savings</h2>\n<div class="rtk-section"><pre>%s</pre></div>\n\n' "$RTK_GAIN_HTML" >> "$OUTPUT_FILE"
+    printf '<h2>&#9889; RTK Token Savings</h2>\n' >> "$OUTPUT_FILE"
+    if [ -n "$RTK_PERIOD" ]; then
+        printf '<p class="rtk-period">Period: <strong>%s</strong><span style="color:#95a5a6;font-size:0.85em;margin-left:12px;">Sonnet rates: $3/MTok in · $15/MTok out</span></p>\n' \
+            "$(html_escape "$RTK_PERIOD")" >> "$OUTPUT_FILE"
+    fi
+    if [ -n "$RTK_INPUT_M" ]; then
+        cat >> "$OUTPUT_FILE" << RTKEOF
+<div class="rtk-cost">
+<div class="rtk-cost-item">
+<div class="rtk-cost-label">Input tokens</div>
+<div class="rtk-cost-tokens">${RTK_INPUT_M}M</div>
+<div class="rtk-cost-dollars">≈\$${RTK_INPUT_COST}</div>
+</div>
+<div class="rtk-cost-item">
+<div class="rtk-cost-label">Output tokens</div>
+<div class="rtk-cost-tokens">${RTK_OUTPUT_M}M</div>
+<div class="rtk-cost-dollars">≈\$${RTK_OUTPUT_COST}</div>
+</div>
+<div class="rtk-cost-item saved">
+<div class="rtk-cost-label">Saved by RTK</div>
+<div class="rtk-cost-tokens">${RTK_SAVED_M}M (${RTK_SAVED_PCT}%)</div>
+<div class="rtk-cost-dollars">≈\$${RTK_SAVED_COST}</div>
+</div>
+</div>
+RTKEOF
+    fi
+    if [ -n "$RTK_MONTHLY_HTML" ]; then
+        printf '<p class="rtk-period" style="margin-top:8px">This period — by month</p>\n<div class="rtk-cost">\n%s\n</div>\n' \
+            "$RTK_MONTHLY_HTML" >> "$OUTPUT_FILE"
+    fi
+    if [ -n "$RTK_SNAPSHOT_HTML" ]; then
+        printf '<p class="rtk-period" style="margin-top:8px">Historical snapshots</p>\n<div class="rtk-cost">\n%s\n</div>\n' \
+            "$RTK_SNAPSHOT_HTML" >> "$OUTPUT_FILE"
+    fi
+    printf '<div class="rtk-section"><pre>%s</pre></div>\n\n' "$RTK_GAIN_HTML" >> "$OUTPUT_FILE"
 fi
 
 cat >> "$OUTPUT_FILE" << EOF
