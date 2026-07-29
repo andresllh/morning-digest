@@ -151,9 +151,9 @@ if [ "$rtk_rc" -eq 0 ]; then
         RTK_OUTPUT_M=$(echo "$rtk_json" | jq -r '.summary.total_output / 1000000 * 10 | round / 10')
         RTK_SAVED_M=$(echo "$rtk_json" | jq -r '.summary.total_saved / 1000000 * 10 | round / 10')
         RTK_SAVED_PCT=$(echo "$rtk_json" | jq -r '.summary.avg_savings_pct * 10 | round / 10')
-        RTK_INPUT_COST=$(echo "$rtk_json" | jq -r '.summary.total_input * 3 / 1000000 * 100 | round / 100')
-        RTK_OUTPUT_COST=$(echo "$rtk_json" | jq -r '.summary.total_output * 15 / 1000000 * 100 | round / 100')
-        RTK_SAVED_COST=$(echo "$rtk_json" | jq -r '.summary.total_saved * 3 / 1000000 * 100 | round / 100')
+        RTK_INPUT_COST=$(echo "$rtk_json" | jq -r '.summary.total_input * 5 / 1000000 * 100 | round / 100')
+        RTK_OUTPUT_COST=$(echo "$rtk_json" | jq -r '.summary.total_output * 25 / 1000000 * 100 | round / 100')
+        RTK_SAVED_COST=$(echo "$rtk_json" | jq -r '.summary.total_saved * 5 / 1000000 * 100 | round / 100')
         RTK_MONTHLY_HTML=$(echo "$rtk_json" | jq -r '
             def month_name: if . == 1 then "Jan" elif . == 2 then "Feb" elif . == 3 then "Mar"
                 elif . == 4 then "Apr" elif . == 5 then "May" elif . == 6 then "Jun"
@@ -162,8 +162,8 @@ if [ "$rtk_rc" -eq 0 ]; then
             .monthly[] |
             (.month | split("-")) as $p |
             ($p[1] | tonumber | month_name) as $mn |
-            ((.input_tokens * 3 + .output_tokens * 15) / 1000000 * 100 | round / 100) as $tc |
-            (.saved_tokens * 3 / 1000000 * 100 | round / 100) as $sc |
+            ((.input_tokens * 5 + .output_tokens * 25) / 1000000 * 100 | round / 100) as $tc |
+            (.saved_tokens * 5 / 1000000 * 100 | round / 100) as $sc |
             (.savings_pct * 10 | round / 10) as $sp |
             "<div class=\"rtk-cost-item\"><div class=\"rtk-cost-label\">" + $mn + " " + $p[0] + "</div><div class=\"rtk-cost-tokens\">≈$" + ($tc | tostring) + " spent</div><div class=\"rtk-cost-dollars\">≈$" + ($sc | tostring) + " saved (" + ($sp | tostring) + "%)</div></div>"
         ' 2>/dev/null || echo "")
@@ -198,8 +198,8 @@ if [ -f "$SNAPSHOT_FILE" ]; then
         reverse[] |
         (.month | split("-")) as $p |
         ($p[1] | tonumber | month_name) as $mn |
-        ((.input_tokens * 3 + .output_tokens * 15) / 1000000 * 100 | round / 100) as $tc |
-        (.saved_tokens * 3 / 1000000 * 100 | round / 100) as $sc |
+        ((.input_tokens * 5 + .output_tokens * 25) / 1000000 * 100 | round / 100) as $tc |
+        (.saved_tokens * 5 / 1000000 * 100 | round / 100) as $sc |
         (.savings_pct * 10 | round / 10) as $sp |
         (.captured_at | split("T")[0]) as $cap |
         (if .month == $cur then "(live)" else "(final)" end) as $lbl |
@@ -538,7 +538,7 @@ if [ -n "$RTK_GAIN_ERR" ]; then
 elif [ -n "$RTK_GAIN_HTML" ]; then
     printf '<h2>&#9889; RTK Token Savings</h2>\n' >> "$OUTPUT_FILE"
     if [ -n "$RTK_PERIOD" ]; then
-        printf '<p class="rtk-period">Period: <strong>%s</strong><span style="color:#95a5a6;font-size:0.85em;margin-left:12px;">Sonnet rates: $3/MTok in · $15/MTok out</span></p>\n' \
+        printf '<p class="rtk-period">Period: <strong>%s</strong><span style="color:#95a5a6;font-size:0.85em;margin-left:12px;">Opus rates: $5/MTok in · $25/MTok out</span></p>\n' \
             "$(html_escape "$RTK_PERIOD")" >> "$OUTPUT_FILE"
     fi
     if [ -n "$RTK_INPUT_M" ]; then
